@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -266,6 +267,24 @@ def diagnose_verification_remediation(verification: dict[str, Any]) -> list[dict
     return remediations
 
 
+def _pending_issues_summary(reports_dir: Path, filename: str) -> list[dict[str, Any]]:
+    path = reports_dir / filename
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    issues = data.get("issues") if isinstance(data, dict) else None
+    if not isinstance(issues, list):
+        return []
+    return [
+        {"id": item.get("id"), "reason": item.get("reason")}
+        for item in issues[:5]
+        if isinstance(item, dict)
+    ]
+
+
 def build_pipeline_remediation(
     checks: dict[str, str],
     failure: dict[str, Any] | None,
@@ -280,15 +299,30 @@ def build_pipeline_remediation(
     if failure:
         stage = failure.get("stage")
         detail = str(failure.get("detail") or failure.get("error") or "")
-        if stage == "structure":
+        if stage in {"profile_sample", "profile_requirements"}:
+            guide["actions"].append(
+                f"依据提取失败（{detail[:160]}）：请确认模板/要求文件路径存在且格式不受损坏或加密。"
+            )
+        elif stage == "compile_template":
+            pending = _pending_issues_summary(reports_dir, "compiled-template.json")
+            if pending:
+                guide["pending_issues"] = pending
+            guide["actions"].append(
+                f"双源模板编译需要决策：请查看 {reports_dir / 'compiled-template.json'} 中的 issues，"
+                "在 resolutions.json 中提供 choose/replace/ignore 决策后追加 --resolutions 并 --resume。"
+            )
+        elif stage == "structure":
             guide["actions"].append(
                 "结构核对未通过：请查看 structure.json 中的 remediation 字段；若因 Word 域更新注入了 lastRenderedPageBreak，"
-                "运行 python scripts/format_cli.py refresh-fields <输入草稿.docx> --in-place 即可一键修复。"
+                f"运行 python scripts/format_cli.py refresh-fields \"{output_path}\" --in-place 或对输入草稿执行刷新即可修复。"
             )
         elif stage == "plan":
+            pending = _pending_issues_summary(reports_dir, "plan.json")
+            if pending:
+                guide["pending_issues"] = pending
             guide["actions"].append(
-                "计划构建需要澄清：请查看 plan.json 中的 issues；若为 section-mapping，在 mapping.json 中映射节号；"
-                "若为规则冲突，在 resolutions.json 中使用 choose/replace/ignore 决策（replace 规则会自动覆盖同目标基础规则）。"
+                f"计划构建需要澄清：请查看 {reports_dir / 'plan.json'} 中的 issues；若为 section-mapping，在 mapping.json 中映射节号；"
+                "若为规则冲突或未决规则，在 resolutions.json 中使用 choose/replace/ignore 决策（replace 规则会自动覆盖同目标基础规则）。"
             )
         elif stage == "verify":
             guide["actions"].append(

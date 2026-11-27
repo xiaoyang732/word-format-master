@@ -21,7 +21,7 @@ from .constants import (
     twips_to_mm,
 )
 from .contracts import FormatError
-from .namespaces import qn
+from .namespaces import NS_A, qn
 
 FONT_TAGS = {
     "font_east_asia": ("rFonts",),
@@ -219,6 +219,38 @@ def rpr_sources(document, paragraph, run=None):
         yield defaults.find("./" + qn("w:rPrDefault") + "/" + qn("w:rPr"))
 
 
+def _numbering_ppr(document, num_id, ilvl):
+    if num_id in (None, "0"):
+        return None
+    try:
+        root = document.part.numbering_part.element
+        num = next(
+            (n for n in root.findall(qn("w:num")) if n.get(qn("w:numId")) == num_id), None
+        )
+        if num is None:
+            return None
+        override = next(
+            (
+                n.find(qn("w:lvl"))
+                for n in num.findall(qn("w:lvlOverride"))
+                if n.get(qn("w:ilvl")) == ilvl and n.find(qn("w:lvl")) is not None
+            ),
+            None,
+        )
+        if override is not None:
+            return override.find(qn("w:pPr"))
+        abstract_id = num.find(qn("w:abstractNumId"))
+        abstract_id = abstract_id.get(qn("w:val")) if abstract_id is not None else None
+        for abstract in root.findall(qn("w:abstractNum")):
+            if abstract.get(qn("w:abstractNumId")) == abstract_id:
+                for level in abstract.findall(qn("w:lvl")):
+                    if level.get(qn("w:ilvl")) == ilvl:
+                        return level.find(qn("w:pPr"))
+    except (KeyError, AttributeError, NotImplementedError):
+        pass
+    return None
+
+
 def _iter_ppr_sources_with_origin(document, paragraph):
     pr = paragraph.find(qn("w:pPr"))
     yield "direct", pr
@@ -230,30 +262,27 @@ def _iter_ppr_sources_with_origin(document, paragraph):
         style_sources.append(style.element.find(qn("w:pPr")))
         style = style.base_style
     # numPr children inherit independently (a paragraph may specify only ilvl).
+    # In Word OOXML, numbering lvl pPr overrides base styles below the numId owner,
+    # while explicit pPr on the style defining numId (and its children) beats lvl pPr.
     num_sources = [p.find(qn("w:numPr")) for p in [pr, *style_sources] if p is not None]
-    num_id = _attr(num_sources, "numId")
+    num_id = None
+    num_owner_style_idx = None
+    for idx, layer_pr in enumerate([pr, *style_sources]):
+        np = layer_pr.find(qn("w:numPr")) if layer_pr is not None else None
+        nid = np.find(qn("w:numId")) if np is not None else None
+        if nid is not None and nid.get(qn("w:val")) is not None:
+            num_id = nid.get(qn("w:val"))
+            if idx > 0:
+                num_owner_style_idx = idx - 1
+            break
     ilvl = _attr(num_sources, "ilvl") or "0"
-    if num_id not in (None, "0"):
-        try:
-            root = document.part.numbering_part.element
-            num = next((n for n in root.findall(qn("w:num")) if n.get(qn("w:numId")) == num_id), None)
-            if num is not None:
-                override = next((n.find(qn("w:lvl")) for n in num.findall(qn("w:lvlOverride"))
-                                 if n.get(qn("w:ilvl")) == ilvl and n.find(qn("w:lvl")) is not None), None)
-                if override is not None:
-                    yield "numbering", override.find(qn("w:pPr"))
-                else:
-                    abstract_id = num.find(qn("w:abstractNumId"))
-                    abstract_id = abstract_id.get(qn("w:val")) if abstract_id is not None else None
-                    for abstract in root.findall(qn("w:abstractNum")):
-                        if abstract.get(qn("w:abstractNumId")) == abstract_id:
-                            for level in abstract.findall(qn("w:lvl")):
-                                if level.get(qn("w:ilvl")) == ilvl:
-                                    yield "numbering", level.find(qn("w:pPr"))
-        except (KeyError, AttributeError, NotImplementedError):
-            pass
-    for style_pr in style_sources:
+    numbering_pr = _numbering_ppr(document, num_id, ilvl)
+    if numbering_pr is not None and num_owner_style_idx is None:
+        yield "numbering", numbering_pr
+    for idx, style_pr in enumerate(style_sources):
         yield "style", style_pr
+        if numbering_pr is not None and num_owner_style_idx == idx:
+            yield "numbering", numbering_pr
     defaults = document.styles.element.find(qn("w:docDefaults"))
     if defaults is not None:
         yield "default", defaults.find("./" + qn("w:pPrDefault") + "/" + qn("w:pPr"))
@@ -298,7 +327,7 @@ def resolved_color(document, node):
         "followedHyperlink": "folHlink",
     }
     try:
-        ns = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
+        ns = {"a": NS_A}
         scheme = _theme_root(theme_blob(document)).find("a:themeElements/a:clrScheme", ns)
         slot = scheme.find("a:" + aliases.get(theme, theme), ns) if scheme is not None else None
         color = slot[0] if slot is not None and len(slot) else None
@@ -502,32 +531,50 @@ def read_paragraph(document, paragraph, name):
             "hanging_indent": "hanging",
         }[name]
         numbering_hanging = any(
-            origin == "numbering" and pr is not None
+            origin == "numbering"
+            and pr is not None
             and pr.find(qn("w:ind")) is not None
-            and any(float(pr.find(qn("w:ind")).get(qn("w:" + attr), "0")) > 0
-                    for attr in ("hanging", "hangingChars"))
+            and any(
+                float(pr.find(qn("w:ind")).get(qn("w:" + attr), "0")) > 0
+                for attr in ("hanging", "hangingChars")
+            )
             for origin, pr in origin_sources
         )
+        first_line_chars_cancelled = False
         for origin, pr in origin_sources:
             ind = pr.find(qn("w:ind")) if pr is not None else None
             if ind is None:
                 continue
-            if (origin == "direct" and base in {"firstLine", "hanging"}
-                    and ind.get(qn("w:firstLineChars")) == "0"
-                    and all(ind.get(qn("w:" + attr)) is None
-                            for attr in ("firstLine", "hanging", "hangingChars"))
-                    and numbering_hanging):
+            if (
+                origin == "direct"
+                and base in {"firstLine", "hanging"}
+                and ind.get(qn("w:firstLineChars")) == "0"
+                and all(
+                    ind.get(qn("w:" + attr)) is None
+                    for attr in ("firstLine", "hanging", "hangingChars")
+                )
+                and numbering_hanging
+            ):
+                first_line_chars_cancelled = True
                 continue
             # A direct first-line/hanging declaration replaces the mutually
             # exclusive property inherited from a style. Hanging wins when a
             # malformed layer declares both (including hanging="0").
             if base in {"firstLine", "hanging"}:
                 opposite = "hanging" if base == "firstLine" else "firstLine"
+                own_suffixes = (
+                    ("",) if (first_line_chars_cancelled and base == "firstLine") else ("", "Chars")
+                )
+                opp_suffixes = (
+                    ("",)
+                    if (first_line_chars_cancelled and opposite == "firstLine")
+                    else ("", "Chars")
+                )
                 has_opposite = any(
-                    ind.get(qn("w:" + opposite + suffix)) is not None for suffix in ("", "Chars")
+                    ind.get(qn("w:" + opposite + suffix)) is not None for suffix in opp_suffixes
                 )
                 has_own = any(
-                    ind.get(qn("w:" + base + suffix)) is not None for suffix in ("", "Chars")
+                    ind.get(qn("w:" + base + suffix)) is not None for suffix in own_suffixes
                 )
                 if has_opposite and base == "firstLine":
                     chars = ind.get(qn("w:hangingChars"))
@@ -535,15 +582,25 @@ def read_paragraph(document, paragraph, name):
                     # A hanging indent is a negative first-line offset. Reading
                     # it as zero would incorrectly skip a request to clear it.
                     if chars is not None:
-                        return {"value": -float(chars) / CHAR_UNITS_SCALE, "unit": "chars"}
-                    return {"value": -twips_to_mm(raw or 0), "unit": "mm"}
+                        val = -float(chars) / CHAR_UNITS_SCALE
+                        return {"value": 0.0 if val == 0 else val, "unit": "chars"}
+                    val = -twips_to_mm(raw or 0)
+                    return {"value": 0.0 if val == 0 else val, "unit": "mm"}
                 if has_opposite and not has_own:
-                    chars = ind.get(qn("w:firstLineChars"))
+                    chars = (
+                        None if first_line_chars_cancelled else ind.get(qn("w:firstLineChars"))
+                    )
                     raw = ind.get(qn("w:firstLine"))
                     if chars is not None:
-                        return {"value": -float(chars) / CHAR_UNITS_SCALE, "unit": "chars"}
-                    return {"value": -twips_to_mm(raw or 0), "unit": "mm"}
-            chars = ind.get(qn("w:" + base + "Chars"))
+                        val = -float(chars) / CHAR_UNITS_SCALE
+                        return {"value": 0.0 if val == 0 else val, "unit": "chars"}
+                    val = -twips_to_mm(raw or 0)
+                    return {"value": 0.0 if val == 0 else val, "unit": "mm"}
+            chars = (
+                None
+                if (first_line_chars_cancelled and base == "firstLine")
+                else ind.get(qn("w:" + base + "Chars"))
+            )
             raw = ind.get(qn("w:" + base))
             if chars is not None:
                 return {"value": float(chars) / CHAR_UNITS_SCALE, "unit": "chars"}

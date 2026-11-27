@@ -4,6 +4,7 @@ import re
 
 from parse_requirements import CN_SIZE_PT, FONT_NAMES, measure_to_mm
 
+from .constants import PAPER_SIZES_MM, parse_heading_level_token
 from .keywords import match_keyword_separator_clauses
 
 MEASURE = r"(\d+(?:\.\d+)?)\s*(厘米|毫米|英寸|磅|cm|mm|inches|inch|in|pt)"
@@ -40,9 +41,21 @@ ROLES = [
     ),
     (r"页眉(?!距)|header(?!\s+distance)", "header"),
     (r"页脚(?!距)|footer(?!\s+distance)", "footer"),
-    (r"([一二三四五六七八九1-9])级标题|heading\s*([1-9])", "heading"),
+    (
+        r"([一二三四五六七八九1-9])级标题|标题([一二三四五六七八九1-9])|heading\s*([1-9])",
+        "heading",
+    ),
+    (r"(?:二级节标题|小节标题|条标题)", "heading_l3"),
+    (r"(?:一级节标题|(?<!二级)(?<!小)节标题)", "heading_l2"),
+    (r"(?:章标题|章名)", "heading_l1"),
+    (r"(?:各级|所有|全部)?(?:小标题|子标题|次级标题)", "subheading"),
     (r"正文(?:内容)?|body(?:\s+text)?|(?<=[，,])\s*内容(?=采用|用)|^\s*内容(?=采用|用)", "body"),
-    (r"章节题目|章节标题|标题(?=\s*(?:加黑|加粗|：|:))", "chapter_heading"),
+    (
+        r"(?:各级标题|全部标题|所有标题|章节题目|章节标题|"
+        r"标题(?=\s*(?:加黑|加粗|居中|左对齐|居左|靠左|顶格|"
+        r"宋体|黑体|楷体|仿宋|微软雅黑|：|:)))",
+        "chapter_heading",
+    ),
     (r"参考文献|references|bibliography", "reference"),
     (LANGUAGE_PREFIX + r"(?:关键词|keywords)", "keywords"),
     (r"图题|图注|figure\s+caption", "figure"),
@@ -105,23 +118,41 @@ def parse_blocks(blocks):
             if not clause.strip():
                 continue
             remaining = list(clause)
+            scope_state = {"target": context}
             target = context
 
-            def consume(match):
-                remaining[match.start() : match.end()] = " " * (match.end() - match.start())
+            clause_actions = set()
+            clause_anchor = block["anchor"]
+            clause_quote = clause.strip()
 
-            def emit(action, params, match, selection=None):
+            def consume(match, _rem=remaining):
+                _rem[match.start() : match.end()] = " " * (match.end() - match.start())
+
+            def emit(
+                action,
+                params,
+                match,
+                selection=None,
+                *,
+                _anchor=clause_anchor,
+                _quote=clause_quote,
+                _actions=clause_actions,
+                _scope=scope_state,
+                _rem=remaining,
+            ):
+                if selection is None:
+                    _actions.add(action)
                 candidates.append(
                     {
                         "action": action,
                         "params": params,
-                        "target": selection or target,
+                        "target": selection or _scope["target"],
                         "evidence": [
-                            {"anchor": block["anchor"], "quote": clause.strip(), "confidence": 1.0}
+                            {"anchor": _anchor, "quote": _quote, "confidence": 1.0}
                         ],
                     }
                 )
-                consume(match)
+                _rem[match.start() : match.end()] = " " * (match.end() - match.start())
 
             found_roles = []
             for match, role in _scopes(clause):
@@ -135,16 +166,26 @@ def parse_blocks(blocks):
                     else None
                 )
                 if role == "heading":
-                    raw = match.group(1) or match.group(2)
-                    selected["level"] = (
-                        int(raw) if raw.isdigit() else "一二三四五六七八九".index(raw) + 1
-                    )
+                    raw = match.group(1) or match.group(2) or match.group(3)
+                    selected["level"] = parse_heading_level_token(raw)
+                elif role == "heading_l1":
+                    selected = {"type": "paragraph", "role": "heading", "level": 1, "all": True}
+                elif role == "heading_l2":
+                    selected = {"type": "paragraph", "role": "heading", "level": 2, "all": True}
+                elif role == "heading_l3":
+                    selected = {"type": "paragraph", "role": "heading", "level": 3, "all": True}
+                elif role == "subheading":
+                    selected = {
+                        "type": "paragraph",
+                        "role": "heading",
+                        "module": "chapters",
+                        "min_level": 2,
+                        "all": True,
+                    }
                 elif role == "toc":
                     raw = match.group(1) or match.group(2)
                     if raw:
-                        selected["level"] = (
-                            int(raw) if raw.isdigit() else "一二三四五六七八九".index(raw) + 1
-                        )
+                        selected["level"] = parse_heading_level_token(raw)
                 elif role == "abstract":
                     selected = {"type": "paragraph", "semantic_role": "abstract_body", "all": True}
                 elif role in {"abstract_title", "abstract_heading"}:
@@ -187,16 +228,17 @@ def parse_blocks(blocks):
                 )
                 continue
             if found_roles:
-                target = context = found_roles[0]
+                target = context = scope_state["target"] = found_roles[0]
 
             # A bibliography example or other narrative is evidence to review,
             # never an implicit instruction to set a font named after a city.
             if re.match(r"\s*[［\[]\d+[］\]]", clause):
-                target = context = None
+                target = context = scope_state["target"] = None
 
             page = {"type": "section", "all": True}
             for match in re.finditer(r"\bA4\b|\bLetter\b", clause, re.I):
-                width, height = (210, 297) if match.group().upper() == "A4" else (215.9, 279.4)
+                key = "A4" if match.group().upper() == "A4" else "Letter"
+                width, height = PAPER_SIZES_MM[key]
                 emit("page.width.set", {"value": width}, match, page)
                 emit("page.height.set", {"value": height}, match, page)
             for match in re.finditer(r"横向|纵向|landscape|portrait", clause, re.I):
@@ -347,11 +389,45 @@ def parse_blocks(blocks):
                 for value, pattern in [
                     ("justify", r"两端对齐|justified|justify"),
                     ("center", r"居中|cent(?:er|re)(?:d)?"),
-                    ("left", r"左对齐|left[- ]aligned?"),
-                    ("right", r"右对齐|right[- ]aligned?"),
+                    ("left", r"左对齐|居左|靠左(?:对齐)?|left[- ]aligned?"),
+                    ("right", r"右对齐|居右|靠右(?:对齐)?|right[- ]aligned?"),
                 ]:
                     for match in re.finditer(pattern, "".join(remaining), re.I):
                         emit("paragraph.alignment.set", {"value": value}, match)
+                for match in re.finditer(
+                    r"(?:首行)?(?:无缩进|不缩进|零缩进)|(?:取消|去除)首行缩进|"
+                    r"no\s+first[- ]line\s+indent",
+                    "".join(remaining),
+                    re.I,
+                ):
+                    if "paragraph.first_line_indent.set" not in clause_actions:
+                        emit(
+                            "paragraph.first_line_indent.set",
+                            {"value": 0.0, "unit": "chars"},
+                            match,
+                        )
+                    else:
+                        consume(match)
+                for match in re.finditer(r"顶格(?:书写|排(?:版|列)?|置左)?", "".join(remaining)):
+                    emitted_any = False
+                    if "paragraph.alignment.set" not in clause_actions:
+                        emit("paragraph.alignment.set", {"value": "left"}, match)
+                        emitted_any = True
+                    if (
+                        "paragraph.first_line_indent.set" not in clause_actions
+                        and "paragraph.hanging_indent.set" not in clause_actions
+                    ):
+                        emit(
+                            "paragraph.first_line_indent.set",
+                            {"value": 0.0, "unit": "chars"},
+                            match,
+                        )
+                        emitted_any = True
+                    if "paragraph.left_indent.set" not in clause_actions:
+                        emit("paragraph.left_indent.set", {"value": 0.0, "unit": "chars"}, match)
+                        emitted_any = True
+                    if not emitted_any:
+                        consume(match)
                 for action, pattern in [
                     ("font.bold.set", r"(?:不加粗|不加黑|非粗体|not bold|加粗|加黑|粗体|bold)"),
                     ("font.italic.set", r"(?:不倾斜|非斜体|not italic|斜体|italic)"),

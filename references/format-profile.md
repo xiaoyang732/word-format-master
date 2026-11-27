@@ -124,7 +124,7 @@ python scripts/format_cli.py verify --plan plan.json --report report.json --outp
 
 计划和执行报告的 `profile_context` 保存来源、档案摘要、提取覆盖计数、逐规则目标/证据、原问题与决策、保留规则和保留段落。格式依据或目标原稿变化后执行拒绝；输出也不能覆盖格式依据。
 
-`verify` 复核每项计划的写入结果和结构。完整符合性还需 AI 对照原文检查覆盖范围，再通过 Word/LibreOffice 渲染逐页检查。未支持项、忽略项及视觉未完成必须列明，不能用结构通过替代所有格式符合。
+`verify` 复核每项计划的写入结果和结构。完整符合性还需 AI 对照原文检查覆盖范围，再通过 Word/WPS/LibreOffice 渲染逐页检查。未支持项、忽略项及视觉未完成必须列明，不能用结构通过替代所有格式符合。
 
 ## 模板格式必须按实际区域取证
 

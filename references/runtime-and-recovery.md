@@ -34,12 +34,18 @@ python scripts/run_format_pipeline.py "D:/任务/索引实验报告/draft.docx" 
 
 失败后保留任务目录，修复导致失败的环境或临时占用问题，再用原命令追加 `--resume`。输出、输入、模板、映射、决策、报告目录和渲染模式须保持一致。已成功的阶段只有在指纹及相关证据一致时才跳过。
 
+也可直接使用 `run_format_pipeline.py` 的一键入口参数（`--sample <样例>` 和/或 `--requirements <要求>`），由流水线自动完成依据提取与双源合并：
+
+```powershell
+python scripts/run_format_pipeline.py "D:/任务/草稿.docx" "D:/任务/成品.docx" --sample "D:/材料/格式范文.docx" --requirements "D:/材料/考核要求.docx" --match-structure --report-dir "D:/任务/验收" --render
+```
+
 - 渲染失败后可复用已通过核对的排版文件。
 - 没有 `pipeline-state.json` 的旧任务不能自动恢复。
 - 最终文档、原稿、模板或证据已改变时，使用新的输出和任务目录重新处理。
 - 已有输出但缺少 apply 报告时，不能推断成功或自动覆盖。
 - 活跃任务的锁由操作系统持有，进程退出后释放；不要在另一进程执行时删除锁文件。
-- `--render-retries 1` 仅对渲染超时等短暂故障有限重试；`--render-timeout 300` 约束单次渲染子进程。显式 `--render-method word/libreoffice` 不会静默切换后端。
+- `--render-retries 1` 仅对渲染超时等短暂故障有限重试；`--render-timeout 300` 约束单次渲染子进程。显式 `--render-method word/wps/libreoffice` 不会静默切换后端。
 
 ## 查看真实验收状态
 

@@ -9,9 +9,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from .namespaces import NS_MC as MC_NAMESPACE
 from .namespaces import qn
 
-MC_NAMESPACE = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 MC_IGNORABLE_ATTR = f"{{{MC_NAMESPACE}}}Ignorable"
 
 SEQUENCES: dict[str, str] = {

@@ -19,6 +19,9 @@ from docx.shared import Mm
 from .constants import EMU_PER_TWIP
 from .contracts import FormatError, text_value
 from .doc_loader import SUPPORTED_WORD_SUFFIXES, open_word_document
+from .namespaces import NS_O as _OFFICE_NS
+from .namespaces import NS_R as _REL_NS
+from .namespaces import XML_SPACE_ATTR as XML_SPACE
 from .namespaces import qn
 from .properties import (
     element,
@@ -31,10 +34,6 @@ from .properties import (
     write_paragraph,
 )
 from .structures import set_paragraph_format, set_run_font
-
-XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
-_REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-_OFFICE_NS = "urn:schemas-microsoft-com:office:office"
 
 
 def apply_east_asia_font(run, font_name: str, ascii_font: str):
@@ -395,8 +394,8 @@ def _replace_paragraph_text_pattern(p, pattern: str | re.Pattern[str], replaceme
     target_runs = [item for item in spans if item[2] > start and item[1] < end]
     if not target_runs:
         return False
-    first_r, f_start, f_end, f_text = target_runs[0]
-    last_r, l_start, l_end, l_text = target_runs[-1]
+    first_r, f_start, _, f_text = target_runs[0]
+    _, l_start, _, l_text = target_runs[-1]
     prefix = f_text[: start - f_start]
     suffix = l_text[end - l_start :]
     for r, _, _, _ in target_runs[1:]:

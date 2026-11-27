@@ -8,7 +8,7 @@ Word Format Master 通过当前 AI 会话调用本地 CLI。核心提取、计�
 
 ## 输入与输出保护
 
-- 目标写入支持 DOCX，样例支持 DOCX/DOTX；旧 DOC 需另存转换，宏文档和 Strict OOXML 写入拒绝。
+- 目标输出写入严格限定为 `.docx`；只读输入（模板、样例、封面或要求文档）原生支持 `.docx`/`.dotx`，本机装有 Microsoft Word、WPS Office 或 LibreOffice 时也支持通过只读临时副本自动转换读取 `.doc`/`.dot`/`.wps`；宏文档（`.docm`/`.dotm`）与 Strict OOXML 写入一律拒绝。
 - 要求材料支持 UTF-8 TXT/MD、DOCX/DOTX 和文本 PDF。扫描页面必须报告 OCR 缺失。
 - 文件大小上限为 30 MiB；OOXML ZIP 最多 5000 个部件，解压总量最多 250 MiB，限制见 `scripts/config.py`。
 - Profile 保存格式依据的路径、SHA-256 和证据。生成计划、执行及复检都会核对来源；来源缺失或变化会拒绝。
@@ -40,10 +40,12 @@ Word Format Master 通过当前 AI 会话调用本地 CLI。核心提取、计�
 
 ## 发布检查与问题反馈
 
+源码仓内开发校验与测试（发布运行包不含 `dev/`）：
+
 ```powershell
-python scripts/validate_project.py
-python scripts/smoke_test.py
-python -m unittest discover -s tests -v
+python -B dev/scripts/validate_project.py
+python -B dev/scripts/smoke_test.py
+python -B -m unittest discover -s dev/tests -v
 python -m compileall -q scripts
 git diff --check
 ```

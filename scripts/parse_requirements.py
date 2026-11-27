@@ -10,6 +10,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from word_format.constants import (
+    CN_DIGIT_TO_INT,
+    MM_PER_INCH,
+    PAPER_SIZES_MM,
+    parse_heading_level_token,
+    pt_to_mm,
+)
+
 CN_SIZE_PT = {
     "初号": 42,
     "小初号": 36,
@@ -65,9 +73,9 @@ def measure_to_mm(value: float, unit: str) -> float:
     if unit in {"mm", "毫米"}:
         return round(value, 3)
     if unit in {"in", "inch", "inches", "英寸"}:
-        return round(value * 25.4, 3)
+        return round(value * MM_PER_INCH, 3)
     if unit in {"pt", "磅"}:
-        return round(value * 25.4 / 72, 3)
+        return round(pt_to_mm(value), 3)
     raise ValueError(f"Unsupported unit: {unit}")
 
 
@@ -136,14 +144,14 @@ def parse_requirements(text: str) -> dict[str, Any]:
         )
         consumed.add(cleaned)
 
-    if re.search(r"(?<![A-Za-z0-9])A4(?![A-Za-z0-9])|A4\s*纸", normalized, re.I):
-        record("page.size", "A4", "A4", 0.99)
-        record("page.width_mm", 210, "A4", 0.99)
-        record("page.height_mm", 297, "A4", 0.99)
-    elif re.search(r"\b(?:US\s*)?Letter\b|信纸", normalized, re.I):
-        record("page.size", "Letter", "Letter", 0.99)
-        record("page.width_mm", 215.9, "Letter", 0.99)
-        record("page.height_mm", 279.4, "Letter", 0.99)
+    for page_name in ("A4", "Letter"):
+        pat = r"(?<![A-Za-z0-9])A4(?![A-Za-z0-9])|A4\s*纸" if page_name == "A4" else r"\b(?:US\s*)?Letter\b|信纸"
+        if re.search(pat, normalized, re.I):
+            width_mm, height_mm = PAPER_SIZES_MM[page_name]
+            record("page.size", page_name, page_name, 0.99)
+            record("page.width_mm", width_mm, page_name, 0.99)
+            record("page.height_mm", height_mm, page_name, 0.99)
+            break
 
     if re.search(r"横向|landscape", normalized, re.I):
         record("page.orientation", "landscape", "landscape / 横向", 0.98)
@@ -266,7 +274,7 @@ def parse_requirements(text: str) -> dict[str, Any]:
             level_match = re.search(r"([一二三四五1-5])级标题|heading\s*([1-5])", line, re.I)
             if level_match:
                 raw_l = level_match.group(1) or level_match.group(2)
-                level = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5}.get(raw_l, int(raw_l) if raw_l.isdigit() else 1)
+                level = parse_heading_level_token(raw_l, max_level=5) or 1
         if level is None:
             continue
         heading = heading_results.get(level, {"level": level})
@@ -282,8 +290,18 @@ def parse_requirements(text: str) -> dict[str, Any]:
             heading["bold"] = not bool(re.match(r"不|非|not", bold.group(), re.I))
         if re.search(r"居中|center", line, re.I):
             heading["alignment"] = "center"
-        elif re.search(r"左对齐|居左|left", line, re.I):
+        elif re.search(r"左对齐|居左|靠左|顶格|left", line, re.I):
             heading["alignment"] = "left"
+        if re.search(
+            r"顶格(?:书写|排(?:版|列)?|置左)?|(?:首行)?(?:无缩进|不缩进|零缩进)|(?:取消|去除)首行缩进",
+            line,
+            re.I,
+        ):
+            heading["first_line_indent_chars"] = 0
+        elif heading.get("alignment") in {"left", "center"} and not re.search(
+            r"首行缩进|悬挂缩进|first[- ]?line\s+indent|hanging\s+indent", line, re.I
+        ):
+            heading.setdefault("first_line_indent_chars", 0)
         heading_multiple = re.search(r"(\d+(?:[.,]\d+)?)\s*倍(?:行距)?", line)
         if heading_multiple:
             heading["line_spacing"] = {"kind": "multiple", "value": _number(heading_multiple.group(1))}
@@ -418,7 +436,6 @@ def parse_requirements(text: str) -> dict[str, Any]:
         segment for segment in segments
         if re.search(r"目录|table\s+of\s+contents|\bTOC\b", segment, re.I)
     ]
-    chinese_levels = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
     for toc_segment in toc_segments:
         disabled = bool(re.search(r"(?:不插入|不生成|无|不要)目录|no\s+(?:table\s+of\s+contents|toc)", toc_segment, re.I))
         record("table_of_contents.enabled", not disabled, toc_segment, 0.97)
@@ -427,7 +444,7 @@ def parse_requirements(text: str) -> dict[str, Any]:
         level_match = re.search(r"(?:到|至|含|包含到)?\s*([1-9一二三四五六七八九])\s*级(?:标题)?|heading\s*([1-9])", toc_segment, re.I)
         if level_match:
             token = level_match.group(1) or level_match.group(2)
-            level = chinese_levels[token] if token in chinese_levels else int(token)
+            level = CN_DIGIT_TO_INT[token] if token in CN_DIGIT_TO_INT else int(token)
             record("table_of_contents.max_heading_level", level, toc_segment, 0.94)
         if re.search(r"目录后(?:分页|另起一页)|page\s+break\s+after", toc_segment, re.I):
             record("table_of_contents.page_break_after", True, toc_segment, 0.92)

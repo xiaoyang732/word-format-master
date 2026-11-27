@@ -10,7 +10,7 @@ from . import headers, section_breaks, numbering_order
 from . import numbering as template_numbering
 from . import operations as op
 from .citation_display import DISPLAY_VALUES, read_citation_display, set_citation_display
-from .constants import NUMERIC_TOLERANCE
+from .constants import NUMERIC_TOLERANCE, twips_to_mm
 from .contracts import FormatError, boolean, number, require_keys, text_value
 from .inspect import _style_paragraph
 from .keywords import (
@@ -19,7 +19,7 @@ from .keywords import (
     set_keyword_separator,
     validate_keyword_separator,
 )
-from .namespaces import qn
+from .namespaces import WFM_ORIGINAL_BORDERS_ATTR, qn
 from .properties import (
     effective_range_bounds,
     paragraph_style_name,
@@ -233,7 +233,7 @@ def read_atomic(index, ref, cap):
             ):
                 return {"orientation": orientation, "geometry": "inconsistent"}
         return (
-            (raw or "portrait") if attr == "orient" else float(raw) * 25.4 / 1440 if raw else None
+            (raw or "portrait") if attr == "orient" else twips_to_mm(raw) if raw else None
         )
     if cap.property == "style":
         return paragraph_style_name(index.document, p)
@@ -292,8 +292,7 @@ def read_atomic(index, ref, cap):
         tblpr = p.find(qn("w:tblPr"))
         return {
             "enabled": valid,
-            "saved": tblpr is not None
-            and "{urn:word-format-master:format}originalBorders" in tblpr.attrib,
+            "saved": tblpr is not None and WFM_ORIGINAL_BORDERS_ATTR in tblpr.attrib,
         }
     raise FormatError(f"No reader for {cap.property}")
 

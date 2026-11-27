@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render a DOCX to page PNGs with Microsoft Word or LibreOffice."""
+"""Render a DOCX to page PNGs with Microsoft Word, WPS Office, or LibreOffice."""
 
 from __future__ import annotations
 

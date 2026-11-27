@@ -15,6 +15,7 @@ from document_structure import classify_module, heading_level
 from docx import Document
 from json_output import ensure_protected_paths
 from word_format.contracts import sha256
+from word_format.namespaces import qn
 from word_format.properties import outline_level, paragraph_style_name
 
 _BODY_START = re.compile(
@@ -25,20 +26,18 @@ _BODY_START = re.compile(
 _REFERENCE_ID = re.compile(r"^\s*(?:\[(\d+)\]|(\d+)\s*[.、．])")
 _CITATION_GROUP = re.compile(r"[\[【]([^\]】]*\d[^\]】]*)[\]】]")
 _HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002FA1F]")
-_NUM_ID = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}numId"
-_ILVL = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}ilvl"
-_ABSTRACT_NUM_ID = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}abstractNumId"
-_ABSTRACT_NUM = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}abstractNum"
-_NUM = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}num"
-_NUM_FMT = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}numFmt"
-_LVL_TEXT = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}lvlText"
-_START = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}start"
-_LVL = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}lvl"
-_LVL_OVERRIDE = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}lvlOverride"
-_START_OVERRIDE = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}startOverride"
-_VAL = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}val"
-_NUM_ID_ATTR = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}numId"
-_ABSTRACT_NUM_ID_ATTR = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}abstractNumId"
+_NUM_ID = qn("w:numId")
+_ILVL = qn("w:ilvl")
+_ABSTRACT_NUM_ID = qn("w:abstractNumId")
+_ABSTRACT_NUM = qn("w:abstractNum")
+_NUM = qn("w:num")
+_NUM_FMT = qn("w:numFmt")
+_LVL_TEXT = qn("w:lvlText")
+_START = qn("w:start")
+_LVL = qn("w:lvl")
+_LVL_OVERRIDE = qn("w:lvlOverride")
+_START_OVERRIDE = qn("w:startOverride")
+_VAL = qn("w:val")
 
 
 def _text(paragraph) -> str:
@@ -86,19 +85,19 @@ def _numbering_reference_ids(document, paragraphs) -> dict[int, int]:
         numbering = document.part.numbering_part.element
     except (KeyError, NotImplementedError):
         return {}
-    num_definitions = {node.get(_NUM_ID_ATTR): node for node in numbering.findall(_NUM)}
+    num_definitions = {node.get(_NUM_ID): node for node in numbering.findall(_NUM)}
     abstract_definitions = {
-        node.get(_ABSTRACT_NUM_ID_ATTR): node
+        node.get(_ABSTRACT_NUM_ID): node
         for node in numbering.findall(_ABSTRACT_NUM)
     }
     counters: dict[tuple[str, int], int] = {}
     output: dict[int, int] = {}
     for paragraph_index, paragraph in enumerate(paragraphs):
         ppr = paragraph._p.pPr
-        num_pr = ppr.find("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}numPr") if ppr is not None else None
+        num_pr = ppr.find(qn("w:numPr")) if ppr is not None else None
         if num_pr is None:
             style_ppr = paragraph.style._element.pPr
-            num_pr = style_ppr.find("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}numPr") if style_ppr is not None else None
+            num_pr = style_ppr.find(qn("w:numPr")) if style_ppr is not None else None
         if num_pr is None:
             continue
         num_node = num_pr.find(_NUM_ID)
@@ -110,21 +109,25 @@ def _numbering_reference_ids(document, paragraphs) -> dict[int, int]:
         num = num_definitions.get(num_id)
         abstract_ref = num.find(_ABSTRACT_NUM_ID) if num is not None else None
         abstract = abstract_definitions.get(abstract_ref.get(_VAL)) if abstract_ref is not None else None
-        override = next(
-            (node for node in num.findall(_LVL_OVERRIDE) if int(node.get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}ilvl", "-1")) == ilvl),
-            None,
-        ) if num is not None else None
+        override = (
+            next(
+                (node for node in num.findall(_LVL_OVERRIDE) if int(node.get(_ILVL, "-1")) == ilvl),
+                None,
+            )
+            if num is not None
+            else None
+        )
         level = override.find(_LVL) if override is not None else None
         if level is None and abstract is not None:
             level = next(
-                (node for node in abstract.findall(_LVL) if int(node.get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}ilvl", "-1")) == ilvl),
+                (node for node in abstract.findall(_LVL) if int(node.get(_ILVL, "-1")) == ilvl),
                 None,
             )
         fmt = level.find(_NUM_FMT) if level is not None else None
         text = level.find(_LVL_TEXT) if level is not None else None
-        if fmt is None or fmt.get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}val") != "decimal" or text is None:
+        if fmt is None or fmt.get(_VAL) != "decimal" or text is None:
             continue
-        marker = text.get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}val", "")
+        marker = text.get(_VAL, "")
         if re.search(r"%[2-9]", marker):
             continue
         key = (num_id, ilvl)

@@ -17,6 +17,7 @@ def resolve_targets(index, target, allowed):
             "ids",
             "role",
             "level",
+            "min_level",
             "chapter_id",
             "chapter_text",
             "text",
@@ -145,6 +146,7 @@ def resolve_targets(index, target, allowed):
             "semantic_role",
             "language",
             "level",
+            "min_level",
             "chapter_id",
             "chapter_text",
             "text",
@@ -206,6 +208,14 @@ def resolve_targets(index, target, allowed):
             r
             for r in candidates
             if (r.get("toc_level") if r.get("role") == "toc" else r.get("heading_level")) == level
+        ]
+    if "min_level" in target:
+        min_level = number(target["min_level"], 1, 9, "min_level", True)
+        candidates = [
+            r
+            for r in candidates
+            if ((r.get("toc_level") if r.get("role") == "toc" else r.get("heading_level")) or 0)
+            >= min_level
         ]
     chapter = target.get("chapter_id")
     if "chapter_text" in target:

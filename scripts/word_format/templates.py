@@ -13,17 +13,21 @@ from collections import defaultdict
 from pathlib import Path
 
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
 
 from .constants import (
+    NUMERIC_TOLERANCE,
     STYLE_BIBLIOGRAPHY,
     STYLE_FIGURE_CAPTION,
     STYLE_TABLE_CAPTION,
+    WFM_STYLE_PREFIX,
     wfm_module_heading_style,
 )
 from .contracts import FormatError, json_hash, number, require_keys, sha256, source_path, text_value
-from .inspect import DocumentIndex
+from .inspect import DocumentIndex, _style_paragraph
 from .profiles import validate_profile, validate_profile_source
-from .registry import REGISTRY
+from .properties import FONT_TAGS, read_font, read_paragraph
+from .registry import REGISTRY, equal_value
 from .selectors import resolve_targets
 
 TEMPLATE_VERSION = "1.0"
@@ -204,6 +208,68 @@ def resolve_issues(template, resolutions=None):
     return result
 
 
+def _conflict_slot(action):
+    if action in {"paragraph.first_line_indent.set", "paragraph.hanging_indent.set"}:
+        return "paragraph.first_or_hanging_indent"
+    if action in {"header.first_line_indent.set", "header.hanging_indent.set"}:
+        return "header.first_or_hanging_indent"
+    return action
+
+
+def _rules_agree(first, second):
+    if first["action"] == second["action"] and equal_value(first["params"], second["params"]):
+        return True
+    slot = _conflict_slot(first["action"])
+    if (
+        _conflict_slot(second["action"]) == slot
+        and (slot.endswith("_indent") or slot.endswith("_indent.set"))
+    ):
+        p1, p2 = first["params"], second["params"]
+        if (
+            p1.get("variant") == p2.get("variant")
+            and abs(float(p1.get("value", 1))) <= NUMERIC_TOLERANCE
+            and abs(float(p2.get("value", 1))) <= NUMERIC_TOLERANCE
+        ):
+            return True
+    return False
+
+
+def _match_heading_targets(target, concrete_targets):
+    if not isinstance(target, dict):
+        return []
+    if (
+        target.get("type") != "paragraph"
+        or target.get("role") != "heading"
+        or target.get("all") is not True
+        or "semantic_role" in target
+        or any(k in target for k in ("id", "ids", "text", "contains", "ordinal"))
+    ):
+        return []
+    if "level" not in target and "min_level" not in target and target.get("module") != "chapters":
+        return []
+    matches = []
+    for candidate in concrete_targets:
+        if target.get("module") not in (None, candidate.get("module")):
+            continue
+        if target.get("language") not in (None, candidate.get("language")):
+            continue
+        level = candidate.get("level")
+        if "level" in target:
+            if level != target["level"]:
+                continue
+        elif "min_level" in target:
+            if (level or 0) < target["min_level"]:
+                continue
+        elif candidate.get("module") != "chapters":
+            continue
+        if all(json_hash(existing) != json_hash(candidate) for existing in matches):
+            matches.append(candidate)
+    target_hash = json_hash(target)
+    if not matches or all(json_hash(candidate) == target_hash for candidate in matches):
+        return []
+    return matches
+
+
 def compile_template(profiles, *, identifier="user-template", resolutions=None):
     if not isinstance(profiles, list) or not profiles:
         raise FormatError("Compile at least one evidence profile")
@@ -268,12 +334,50 @@ def compile_template(profiles, *, identifier="user-template", resolutions=None):
                     )
                 continue
         expanded_rules.append(rule)
-    grouped = defaultdict(list)
+    concrete_headings = defaultdict(list)
     for rule in expanded_rules:
-        grouped[(json_hash(rule["target"]), rule["action"])].append(rule)
+        t = rule.get("target")
+        if (
+            isinstance(t, dict)
+            and t.get("type") == "paragraph"
+            and t.get("role") == "heading"
+            and "level" in t
+            and ("semantic_role" in t or "module" in t)
+        ):
+            slot = _conflict_slot(rule["action"])
+            if all(json_hash(existing) != json_hash(t) for existing in concrete_headings[slot]):
+                concrete_headings[slot].append(t)
+    heading_expanded = []
+    for rule in expanded_rules:
+        matches = _match_heading_targets(
+            rule.get("target"), concrete_headings.get(_conflict_slot(rule["action"]), ())
+        )
+        if matches:
+            level_counts = defaultdict(int)
+            for candidate in matches:
+                level_counts[candidate["level"]] += 1
+            for idx, candidate in enumerate(matches, 1):
+                if len(matches) == 1:
+                    suffix = ""
+                elif level_counts[candidate["level"]] == 1:
+                    suffix = f".l{candidate['level']}"
+                else:
+                    suffix = f".h{idx}"
+                heading_expanded.append(
+                    {
+                        **copy.deepcopy(rule),
+                        "id": f"{rule['id']}{suffix}",
+                        "target": copy.deepcopy(candidate),
+                    }
+                )
+            continue
+        heading_expanded.append(rule)
+    grouped = defaultdict(list)
+    for rule in heading_expanded:
+        grouped[(json_hash(rule["target"]), _conflict_slot(rule["action"]))].append(rule)
     result["rules"] = []
     for group in grouped.values():
-        if len({json_hash(r["params"]) for r in group}) > 1:
+        if any(not _rules_agree(group[0], item) for item in group[1:]):
             result["issues"].append(
                 {
                     "id": f"conflict{len(result['issues']) + 1}",
@@ -291,12 +395,14 @@ def compile_template(profiles, *, identifier="user-template", resolutions=None):
 
 
 def _heading_structure(index, operations, preserved=()):
-    from .properties import FONT_TAGS, read_font
-
     touched = set()
-    explicit_style = set()
+    explicit_style = {}
     explicit_outline = set()
     explicit_color = set()
+    explicit_indent = set()
+    explicit_flush_align = set()
+    style_indents = set()
+    style_flush_align = set()
     para_font_ops = defaultdict(dict)
     for op in operations:
         cap = REGISTRY[op["action"]]
@@ -308,30 +414,50 @@ def _heading_structure(index, operations, preserved=()):
             refs = resolve_targets(index, op["target"], cap.targets)
             touched.update(r["id"] for r in refs)
             if op["action"] == "paragraph.style.assign":
-                explicit_style.update(r["id"] for r in refs)
+                for r in refs:
+                    explicit_style[r["id"]] = op["params"]["name"]
             if op["action"] == "paragraph.outline_level.set":
                 explicit_outline.update(r["id"] for r in refs)
             if op["action"] == "font.color.set":
                 explicit_color.update(r["id"] for r in refs)
+            if op["action"] in {"paragraph.first_line_indent.set", "paragraph.hanging_indent.set"}:
+                explicit_indent.update(r["id"] for r in refs)
+            if (
+                op["action"] == "paragraph.alignment.set"
+                and op["params"].get("value") in {"left", "center"}
+            ):
+                explicit_flush_align.update(r["id"] for r in refs)
             if op["target"]["type"] == "paragraph" and cap.property in FONT_TAGS:
                 for r in refs:
                     para_font_ops[r["id"]][op["action"]] = op["params"]
-        elif op["target"]["type"] == "style" and op["action"] == "font.color.set":
+        elif op["target"]["type"] == "style":
             style_name = op["target"].get("name")
-            explicit_color.update(
-                oid
-                for oid in index.top_ids
-                if index.records[oid].get("role") == "heading"
-                and (
-                    index.records[oid].get("style_name") == style_name
-                    or (
-                        oid not in explicit_style
-                        and index.records[oid].get("module") == "chapters"
-                        and style_name
-                        == f"Heading {index.records[oid].get('heading_level') or 1}"
+            if op["action"] == "font.color.set":
+                explicit_color.update(
+                    oid
+                    for oid in index.top_ids
+                    if index.records[oid].get("role") == "heading"
+                    and (
+                        index.records[oid].get("style_name") == style_name
+                        or (
+                            oid not in explicit_style
+                            and index.records[oid].get("module") == "chapters"
+                            and style_name
+                            == f"Heading {index.records[oid].get('heading_level') or 1}"
+                        )
                     )
                 )
-            )
+            elif op["action"] in {
+                "paragraph.first_line_indent.set",
+                "paragraph.hanging_indent.set",
+            }:
+                style_indents.add(style_name)
+            elif (
+                op["action"] == "paragraph.alignment.set"
+                and op["params"].get("value") in {"left", "center"}
+            ):
+                style_flush_align.add(style_name)
+    default_style = index.document.styles.default(WD_STYLE_TYPE.PARAGRAPH)
     result = []
     front_matter_modules = {"cover", "declaration", "abstract", "toc"}
     for oid in index.top_ids:
@@ -360,7 +486,7 @@ def _heading_structure(index, operations, preserved=()):
                     "params": {"name": assigned_style},
                 }
             )
-            if assigned_style.startswith("WFM ") and oid in para_font_ops:
+            if assigned_style.startswith(WFM_STYLE_PREFIX) and oid in para_font_ops:
                 for action, params in para_font_ops[oid].items():
                     style_op_id = f"semantic.{assigned_style}.{action}"
                     if not any(item["id"] == style_op_id for item in result):
@@ -372,6 +498,33 @@ def _heading_structure(index, operations, preserved=()):
                                 "params": params,
                             }
                         )
+        target_style = assigned_style or explicit_style.get(oid) or record.get("style_name")
+        if (
+            (oid in explicit_flush_align or target_style in style_flush_align)
+            and oid not in explicit_indent
+            and target_style not in style_indents
+        ):
+            cur_indent = read_paragraph(index.document, index.elements[oid], "first_line_indent")
+            style_indent_val = 0.0
+            if target_style and "style:" + target_style in index.records:
+                probe = _style_paragraph(target_style, index.document)
+                style_indent_val = read_paragraph(index.document, probe, "first_line_indent")[
+                    "value"
+                ]
+            elif default_style is not None:
+                probe = _style_paragraph(default_style.name, index.document)
+                style_indent_val = read_paragraph(index.document, probe, "first_line_indent")[
+                    "value"
+                ]
+            if cur_indent["value"] > 0 or style_indent_val > 0:
+                result.append(
+                    {
+                        "id": f"semantic.{oid}.indent",
+                        "action": "paragraph.first_line_indent.set",
+                        "target": target,
+                        "params": {"value": 0.0, "unit": "chars"},
+                    }
+                )
         # Preserve effective heading color so assigning Office's blue Heading N style
         # or enabling automatic numbering never turns black headings/numbers blue.
         if oid not in explicit_color:

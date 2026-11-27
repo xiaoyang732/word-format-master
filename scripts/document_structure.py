@@ -96,9 +96,25 @@ def is_inline_abstract(text: str) -> bool:
     ranges = abstract_label_ranges(text)
     return bool(ranges and ranges["value"][0] < ranges["value"][1])
 
-_CHAPTER_RE = re.compile(r"^\s*(?:第\s*[一二三四五六七八九十百零〇0-9]+\s*章\s*|\d+(?:[、.．]\s*|\s+))(.+)$")
-_LEVEL2_RE = re.compile(r"^\s*\d+\.\d+(?:[、.．]\s*|\s+)(.+)$")
-_LEVEL3_RE = re.compile(r"^\s*\d+\.\d+\.\d+(?:[、.．]\s*|\s+)(.+)$")
+_CHAPTER_RE = re.compile(
+    r"^\s*(?:第\s*[一二三四五六七八九十百零〇0-9]+\s*章\s*|\d+(?:[、.．]\s*|\s+))(.+)$"
+)
+_DECIMAL_SUBHEADING_RE = re.compile(
+    r"^\s*(\d+(?:\.\d+){1,5})(?P<sep>[、.．]\s*|\s+|(?=[\u4e00-\u9fffA-Za-z（(【\[]))(?P<title>.+)$"
+)
+_CN_LEVEL1_RE = re.compile(r"^\s*[一二三四五六七八九十]+、\s*(.+)$")
+_CN_LEVEL2_RE = re.compile(r"^\s*[（(][一二三四五六七八九十]+[）)]\s*(.+)$")
+_CN_DIGIT_MAP = {
+    "一": 1,
+    "二": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+}
 
 # Numeric prefixes are common in both headings and ordinary numbered lists.
 # Keep the text heuristic conservative so an algorithm step such as
@@ -123,6 +139,12 @@ _MEASUREMENT_PREFIX_RE = re.compile(
     r"(?:cm|mm|ms|px)(?![A-Za-z]))",
     re.I,
 )
+_COMPACT_UNIT_PREFIX_RE = re.compile(
+    r"^(?:倍|%|％|万|亿|元|米|厘米|毫米|千米|公里|克|千克|吨|升|毫升|度|摄氏度|"
+    r"秒|毫秒|分钟|小时|天|日|月|年|届|级|版|节|章|条|款|项|页|行|字|个|次|种|"
+    r"(?:cm|mm|km|kg|mg|ml|ms|px|pt|gb|mb|kb|tb|ghz|mhz|hz|fps|db)(?![A-Za-z]))",
+    re.I,
+)
 _CALENDAR_DATE_PREFIX_RE = re.compile(r"^\s*(?:19|20)\d{2}\s*[年./-]")
 
 
@@ -135,6 +157,69 @@ def normalized_style_name(value: Any) -> str:
     return re.sub(r"\s+", "", str(value or "")).lower()
 
 
+def _parse_digit_level(raw: str) -> int | None:
+    if raw.isdigit():
+        value = int(raw)
+        return value if 1 <= value <= 9 else None
+    return _CN_DIGIT_MAP.get(raw)
+
+
+def _valid_heading_title(
+    title: str, *, max_len: int = 80, forbid_commas: bool = False
+) -> bool:
+    if not title or len(title) > max_len:
+        return False
+    if title[0].isdigit() or title.startswith((".", "．")):
+        return False
+    if re.search(r"[:：。；;！？!?\t]|\.{2,}|…", title) or title.endswith("."):
+        return False
+    if forbid_commas and re.search(r"[，,、]", title):
+        return False
+    if _CODE_OR_ALGORITHM_RE.search(title) or _NUMBERED_ACTION_RE.match(title):
+        return False
+    return True
+
+
+def _text_heading_level(text: str) -> int | None:
+    if _MEASUREMENT_PREFIX_RE.match(text) or _CALENDAR_DATE_PREFIX_RE.match(text):
+        return None
+    # Text alone is weaker evidence than an explicit heading style. Chapter
+    # summaries, sentences, decimal measurements and TOC lines are not headings.
+    decimal_match = _DECIMAL_SUBHEADING_RE.match(text)
+    if decimal_match:
+        segments = decimal_match.group(1).split(".")
+        sep = decimal_match.group("sep")
+        title = decimal_match.group("title").strip()
+        if any(
+            not seg.isdigit()
+            or not (1 <= int(seg) <= 99)
+            or (len(seg) > 1 and seg.startswith("0"))
+            for seg in segments
+        ):
+            return None
+        if not sep and _COMPACT_UNIT_PREFIX_RE.match(title):
+            return None
+        if _valid_heading_title(
+            title, max_len=40 if not sep else 80, forbid_commas=not sep
+        ):
+            return len(segments)
+        return None
+    chapter_match = _CHAPTER_RE.match(text)
+    if chapter_match:
+        title = chapter_match.group(1).strip()
+        if _valid_heading_title(title):
+            return 1
+        return None
+    for level, pattern in ((1, _CN_LEVEL1_RE), (2, _CN_LEVEL2_RE)):
+        cn_match = pattern.match(text)
+        if cn_match:
+            title = cn_match.group(1).strip()
+            if _valid_heading_title(title, max_len=36, forbid_commas=True):
+                return level
+            return None
+    return None
+
+
 def heading_level(text: str, style_name: str = "", outline_level: int | None = None) -> int | None:
     if outline_level is not None:
         try:
@@ -144,27 +229,35 @@ def heading_level(text: str, style_name: str = "", outline_level: int | None = N
         except (TypeError, ValueError):
             pass
     normalized = normalized_style_name(style_name)
+    if (
+        normalized in {"title", "subtitle"}
+        or normalized.startswith(("toc", "wfmtoc", "目录"))
+        or "list" in normalized
+        or "caption" in normalized
+        or "题注" in normalized
+    ):
+        return None
     match = re.search(r"(?:heading|标题)([1-9])$", normalized)
     if match:
         return int(match.group(1))
-    if normalized in {"title", "subtitle"} or normalized.startswith(("toc", "wfmtoc")) or "list" in normalized or "caption" in normalized:
-        return None
-    if _MEASUREMENT_PREFIX_RE.match(text):
-        return None
-    # Text alone is weaker evidence than an explicit heading style. Chapter
-    # summaries, sentences, decimal measurements and TOC lines are not headings.
-    for level, pattern in ((3, _LEVEL3_RE), (2, _LEVEL2_RE), (1, _CHAPTER_RE)):
-        match = pattern.match(text)
-        if match:
-            title = match.group(1).strip()
-            if (len(title) <= 80 and not title[0].isdigit() and not title.startswith((".", "．"))
-                    and not re.search(r"[:：。；;！？!?\t]|\.{2,}|…", title)
-                    and not title.endswith(".")
-                    and not _CODE_OR_ALGORITHM_RE.search(title)
-                    and not _NUMBERED_ACTION_RE.match(title)):
-                return level
-            return None
-    return None
+    match = re.search(r"([一二三四五六七八九1-9])级标题$", normalized)
+    if match:
+        parsed = _parse_digit_level(match.group(1))
+        if parsed is not None:
+            return parsed
+    match = re.search(r"标题([一二三四五六七八九])$", normalized)
+    if match:
+        return _CN_DIGIT_MAP.get(match.group(1))
+    if re.search(r"(?:^|[-_])章标题$", normalized):
+        return 1
+    if re.search(r"一级节标题$|(?<!二级)(?<!小)节标题$", normalized):
+        return 2
+    if re.search(r"(?:二级节标题|小节标题|条标题)$", normalized):
+        return 3
+    if re.search(r"(?:小标题|子标题|次级标题)$", normalized):
+        inferred = _text_heading_level(text)
+        return inferred if inferred is not None and inferred >= 2 else 2
+    return _text_heading_level(text)
 
 
 def classify_module(text: str, style_name: str = "", outline_level: int | None = None) -> str | None:

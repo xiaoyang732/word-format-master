@@ -18,20 +18,19 @@ from xml.etree import ElementTree as ET
 
 from config import MAX_PARTS, MAX_UNCOMPRESSED
 from document_structure import classify_role, detect_module_spans, validate_module_order
+from word_format.constants import (
+    CHAR_UNITS_SCALE,
+    LINE_UNITS_PER_MULTIPLE,
+    MM_PER_INCH,
+    POINTS_PER_INCH,
+    TWIPS_PER_PT,
+    WORD_POINTS_PER_LINE,
+    pt_to_mm,
+)
+from word_format.namespaces import NS_W, OOXML_NAMESPACES as NS
+from word_format.namespaces import STRICT_NAMESPACE_MAP, STRICT_W
 
-NS = {
-    "w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
-    "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
-    "m": "http://schemas.openxmlformats.org/officeDocument/2006/math",
-    "v": "urn:schemas-microsoft-com:vml",
-    "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
-}
-W = f"{{{NS['w']}}}"
-STRICT_NAMESPACE_MAP = {
-    "http://purl.oclc.org/ooxml/wordprocessingml/main": NS["w"],
-    "http://purl.oclc.org/ooxml/officeDocument/relationships": NS["r"],
-    "http://purl.oclc.org/ooxml/officeDocument/math": NS["m"],
-}
+W = f"{{{NS_W}}}"
 
 CONTENT_PART_PREFIXES = ("word/header", "word/footer")
 CONTENT_PART_NAMES = {
@@ -74,7 +73,7 @@ def twips_to_mm(value: str | None) -> float | None:
     if value is None:
         return None
     try:
-        return round(length_to_pt(value) * 25.4 / 72, 3)
+        return round(pt_to_mm(length_to_pt(value)), 3)
     except (TypeError, ValueError):
         return None
 
@@ -85,9 +84,9 @@ def length_to_pt(value: str | None) -> float | None:
         return None
     cleaned = str(value).strip().lower()
     units = {
-        "mm": 72 / 25.4,
-        "cm": 72 / 2.54,
-        "in": 72,
+        "mm": POINTS_PER_INCH / MM_PER_INCH,
+        "cm": POINTS_PER_INCH * 10 / MM_PER_INCH,
+        "in": POINTS_PER_INCH,
         "pt": 1,
         "pc": 12,
         "pi": 12,
@@ -95,7 +94,7 @@ def length_to_pt(value: str | None) -> float | None:
     for suffix, factor in units.items():
         if cleaned.endswith(suffix):
             return float(cleaned[: -len(suffix)]) * factor
-    return float(cleaned) / 20
+    return float(cleaned) / TWIPS_PER_PT
 
 
 def half_points(value: str | None) -> float | None:
@@ -149,9 +148,9 @@ def detect_conformance(package: zipfile.ZipFile) -> str:
         raw = package.read("word/document.xml")
     except KeyError:
         return "unknown"
-    if b"http://purl.oclc.org/ooxml/wordprocessingml/main" in raw:
+    if STRICT_W.encode("ascii") in raw:
         return "strict"
-    if b"http://schemas.openxmlformats.org/wordprocessingml/2006/main" in raw:
+    if NS_W.encode("ascii") in raw:
         return "transitional"
     return "unknown"
 
@@ -339,12 +338,18 @@ def parse_paragraph_properties(parent: ET.Element | None) -> dict[str, Any]:
         hanging_chars = w_attr(ind, "hangingChars")
         values = {
             "left_mm": twips_to_mm(w_attr(ind, "left") or w_attr(ind, "start")),
-            "left_chars": round(float(left_chars) / 100, 2) if left_chars and left_chars.replace("-", "").isdigit() else None,
+            "left_chars": round(float(left_chars) / CHAR_UNITS_SCALE, 2)
+            if left_chars and left_chars.replace("-", "").isdigit()
+            else None,
             "right_mm": twips_to_mm(w_attr(ind, "right") or w_attr(ind, "end")),
             "first_line_mm": twips_to_mm(w_attr(ind, "firstLine")),
-            "first_line_chars": round(float(first_line_chars) / 100, 2) if first_line_chars and first_line_chars.replace("-", "").isdigit() else None,
+            "first_line_chars": round(float(first_line_chars) / CHAR_UNITS_SCALE, 2)
+            if first_line_chars and first_line_chars.replace("-", "").isdigit()
+            else None,
             "hanging_mm": twips_to_mm(w_attr(ind, "hanging")),
-            "hanging_chars": round(float(hanging_chars) / 100, 2) if hanging_chars and hanging_chars.replace("-", "").isdigit() else None,
+            "hanging_chars": round(float(hanging_chars) / CHAR_UNITS_SCALE, 2)
+            if hanging_chars and hanging_chars.replace("-", "").isdigit()
+            else None,
         }
         result["indent"] = {key: value for key, value in values.items() if value is not None}
     numbering = parent.find("w:numPr", NS)
@@ -972,9 +977,15 @@ def style_tokens(style: dict[str, Any] | None) -> dict[str, Any]:
         if spacing.get("line_pt") is not None:
             result["line_spacing"] = {"kind": "at_least" if spacing.get("line_rule")=="atLeast" else "exact", "value_pt": round(spacing["line_pt"], 2)}
         elif spacing.get("line_rule") in {None, "auto"}:
-            result["line_spacing"] = {"kind": "multiple", "value": round(float(spacing["line"]) / 240, 3)}
+            result["line_spacing"] = {
+                "kind": "multiple",
+                "value": round(float(spacing["line"]) / LINE_UNITS_PER_MULTIPLE, 3),
+            }
         else:
-            result["line_spacing"] = {"kind": "exact", "value_pt": round(float(spacing["line"]) / 20, 2)}
+            result["line_spacing"] = {
+                "kind": "exact",
+                "value_pt": round(float(spacing["line"]) / TWIPS_PER_PT, 2),
+            }
     else:
         result["line_spacing"] = {"kind": "single"}
     return {key: value for key, value in result.items() if value is not None}
@@ -1200,16 +1211,25 @@ def fuse_dual_track_spec(
                     if fl:
                         body_indents.append(twips_to_mm(fl))
                     elif flc:
-                        body_indents.append(round(int(flc) / 100 * 12 * 25.4 / 72, 3))
+                        body_indents.append(
+                            round(pt_to_mm(int(flc) / CHAR_UNITS_SCALE * WORD_POINTS_PER_LINE), 3)
+                        )
                 spacing = ppr.find("w:spacing", NS)
                 if spacing is not None:
                     line = w_attr(spacing, "line")
                     rule = w_attr(spacing, "lineRule") or "auto"
                     if line:
                         if rule == "auto":
-                            body_spacings.append({"kind": "multiple", "value": round(float(line) / 240, 2)})
+                            body_spacings.append(
+                                {
+                                    "kind": "multiple",
+                                    "value": round(float(line) / LINE_UNITS_PER_MULTIPLE, 2),
+                                }
+                            )
                         elif rule == "exact":
-                            body_spacings.append({"kind": "exact", "value_pt": round(float(line) / 20, 1)})
+                            body_spacings.append(
+                                {"kind": "exact", "value_pt": round(float(line) / TWIPS_PER_PT, 1)}
+                            )
 
     # Track 2: semantic rules supplied by the active conversational AI, or the
     # deterministic parser when no conversational result is available yet.

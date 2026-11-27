@@ -9,11 +9,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from word_format.spec import legacy_paths
 from word_format.structures import append_field as append_field
 from word_format.structures import apply_page_numbers as apply_page_numbers
-
-SUPPORTED_APPLICATION_PATHS = legacy_paths()
 
 
 def load_json(path: str | Path) -> dict[str, Any]:

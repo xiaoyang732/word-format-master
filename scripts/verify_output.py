@@ -15,6 +15,7 @@ from docx import Document
 from docx.oxml.ns import qn
 from word_format.constants import (
     BIBLIOGRAPHY_STYLE_ALIASES,
+    PAPER_SIZES_MM,
     STYLE_WFM_TOC_BREAK,
     STYLE_WFM_TOC_FIELD,
     STYLE_WFM_TOC_HEADING,
@@ -22,8 +23,6 @@ from word_format.constants import (
 )
 from word_format.ooxml import package_mc_ignorable_errors
 from word_format.properties import outline_level, paragraph_style_name
-
-EXPECTED_LIST_MARKERS = LIST_NUMBERING_STYLES
 
 
 def _check(checks: list[dict[str, Any]], name: str, passed: bool, detail: str) -> None:
@@ -117,7 +116,7 @@ def verify_structure(path: str | Path, spec: dict[str, Any], *, check_format: bo
         _check(checks, "page-orientation", passed, "orientation marker and dimensions checked in every section")
         if not passed:
             errors.append("page orientation disagrees with requested direction or actual dimensions")
-    expected_size = {"A4": (210.0, 297.0), "Letter": (215.9, 279.4)}.get(str(page.get("size")))
+    expected_size = PAPER_SIZES_MM.get(str(page.get("size")))
     if expected_size and document.sections:
         section = document.sections[0]
         actual = (section.page_width.mm, section.page_height.mm)
@@ -155,7 +154,7 @@ def verify_structure(path: str | Path, spec: dict[str, Any], *, check_format: bo
                 if val and val != "0":
                     list_paragraphs += 1
                     num_ids.add(val)
-        expected_marker = EXPECTED_LIST_MARKERS.get(str(numbered.get("style")))
+        expected_marker = LIST_NUMBERING_STYLES.get(str(numbered.get("style")))
         marker_matches = False
         try:
             numbering = document.part.numbering_part.element

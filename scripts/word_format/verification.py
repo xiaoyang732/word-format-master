@@ -13,12 +13,13 @@ from .constants import (
     STYLE_WFM_TOC_FIELD,
     STYLE_WFM_TOC_HEADING,
     TOC_MANAGED_STYLES,
+    WFM_TOC_STYLE_ID_PREFIX,
     is_toc_entry_style,
     wfm_header_footer_style_id,
 )
 from .contracts import FormatError
 from .keywords import keyword_separator_spans
-from .namespaces import qn
+from .namespaces import NS_R, WFM_MANAGED_HEADER_ATTR, WFM_ORIGINAL_BORDERS_ATTR, qn
 from .properties import (
     FONT_TAGS,
     PARAGRAPH_TAGS,
@@ -61,7 +62,7 @@ def read_complex_state(index, name):
                             and ps.get(qn("w:val")) == wfm_header_footer_style_id(kind)
                         ) or (
                             kind == "header"
-                            and p.get("{urn:word-format-master}managed-header") == "true"
+                            and p.get(WFM_MANAGED_HEADER_ATTR) == "true"
                         ):
                             state["managed"][kind].append(
                                 "".join(n.text or "" for n in p.iter(qn("w:t")))
@@ -799,7 +800,7 @@ def atomic_projection(document, index, refs, cap):
             elif cap.property == "three_line":
                 pr = clone.find(qn("w:tblPr"))
                 if pr is not None:
-                    pr.attrib.pop("{urn:word-format-master:format}originalBorders", None)
+                    pr.attrib.pop(WFM_ORIGINAL_BORDERS_ATTR, None)
                     border = pr.find(qn("w:tblBorders"))
                     if border is not None:
                         pr.remove(border)
@@ -872,12 +873,7 @@ def _page_number_content_projection(document):
                     continue
                 for node in child.iter():
                     for attr, value in list(node.attrib.items()):
-                        if (
-                            attr.startswith(
-                                "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
-                            )
-                            and value in container.part.rels
-                        ):
+                        if attr.startswith(f"{{{NS_R}}}") and value in container.part.rels:
                             node.set(attr, container.part.rels[value].target_ref)
                 content.append(xml_value(child))
             values.append(content)
@@ -919,7 +915,7 @@ def structural_snapshot(index, cap, params, refs):
                     for row in table.findall(qn("w:tr"))
                     for tc in row.findall(qn("w:tc"))
                 ]
-                saved = owners[0].get("{urn:word-format-master:format}originalBorders")
+                saved = owners[0].get(WFM_ORIGINAL_BORDERS_ATTR)
                 if saved is not None:
                     snapshot = json.loads(saved)
                     if len(snapshot) != len(owners):
@@ -991,7 +987,7 @@ def structural_snapshot(index, cap, params, refs):
         text = paragraph_text(p)
         if cap.property == "table_of_contents" and (
             p in imported_toc_nodes
-            or style.startswith("WFMTOC")
+            or style.startswith(WFM_TOC_STYLE_ID_PREFIX)
             or re.fullmatch(r"\s*(?:目\s*录|table\s+of\s+contents|contents)\s*", text, re.I)
         ):
             continue

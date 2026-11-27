@@ -12,7 +12,7 @@ from lxml import etree
 from .constants import NUMERIC_TOLERANCE
 from .contracts import FormatError, require_keys, text_value
 from .fields import field_codes, page_number_paragraphs
-from .namespaces import qn
+from .namespaces import NS_R, WFM_MANAGED_HEADER_ATTR, qn
 from .ooxml import sanitize_mc_ignorable
 from .properties import (
     FONT_TAGS,
@@ -147,12 +147,7 @@ def detach(container):
     }
     for node in saved.iter():
         for attr, value in list(node.attrib.items()):
-            if (
-                attr.startswith(
-                    "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
-                )
-                and value in ids
-            ):
+            if attr.startswith(f"{{{NS_R}}}") and value in ids:
                 node.set(attr, ids[value])
     target_root[:] = list(saved)
     sanitize_mc_ignorable(target_root)
@@ -220,7 +215,7 @@ def set_content(index, ref, params):
     p = container.add_paragraph()
     if saved_pr is not None:
         p._p.insert(0, saved_pr)
-    p._p.set("{urn:word-format-master}managed-header", "true")
+    p._p.set(WFM_MANAGED_HEADER_ATTR, "true")
     if params["mode"] == "text":
         p.add_run(params["text"])
     else:
@@ -536,9 +531,7 @@ def header_projection(index, cap, params, refs):
                 for node in clone.iter():
                     for attr_name, value in list(node.attrib.items()):
                         if (
-                            attr_name.startswith(
-                                "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
-                            )
+                            attr_name.startswith(f"{{{NS_R}}}")
                             and value in container.part.rels
                         ):
                             node.set(attr_name, container.part.rels[value].target_ref)

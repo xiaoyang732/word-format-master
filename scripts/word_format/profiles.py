@@ -10,6 +10,7 @@ from pathlib import Path
 from docx import Document
 
 from .citation_display import DISPLAY_VALUES, CitationReader, citation_evidence
+from .constants import pt_to_mm
 from .contracts import (
     FormatError,
     json_hash,
@@ -467,7 +468,7 @@ def template_profile(path):
                             sizes = [
                                 v for v in values["font_size_pt"] if isinstance(v, (int, float))
                             ]
-                            extent = indent["value"] * max(sizes, default=0) * 25.4 / 72
+                            extent = pt_to_mm(indent["value"] * max(sizes, default=0))
                         overflow = overflow or extent >= usable_width_mm
             for key, evidence in variants.items():
                 value = raw[key]
@@ -503,11 +504,12 @@ def template_profile(path):
                     observed=unrepresentable,
                 )
     for group in citation_groups.values():
+        group_target = group[0][0]
         evidence = defaultdict(list)
-        for target, anchor, mark in group:
+        for _, anchor, mark in group:
             evidence[mark.display].append({"anchor": anchor, "confidence": 1.0, **mark.evidence()})
         candidates = [
-            {"target": target, "action": "citation.display.set", "params": {"value": value},
+            {"target": group_target, "action": "citation.display.set", "params": {"value": value},
              "evidence": items}
             for value, items in evidence.items() if value in DISPLAY_VALUES
         ]
@@ -515,11 +517,12 @@ def template_profile(path):
             _rule(profile, candidates[0])
         else:
             _issue(profile, "Sample citations have mixed or unsupported display formatting",
-                   target=target, property="citation_display", candidates=candidates,
+                   target=group_target, property="citation_display", candidates=candidates,
                    observed=[item for items in evidence.values() for item in items])
     for group in keyword_separator_groups.values():
+        group_target = group[0][0]
         evidence = defaultdict(list)
-        for target, anchor, start, end, sep in group:
+        for _, anchor, start, end, sep in group:
             evidence[sep].append(
                 {
                     "anchor": anchor,
@@ -531,7 +534,7 @@ def template_profile(path):
             )
         candidates = [
             {
-                "target": target,
+                "target": group_target,
                 "action": "keywords.separator.set",
                 "params": {"value": value},
                 "evidence": items,
@@ -545,7 +548,7 @@ def template_profile(path):
             _issue(
                 profile,
                 "Sample keywords have mixed or unsupported separators",
-                target=target,
+                target=group_target,
                 property="keyword_separator",
                 candidates=candidates,
                 observed=[item for items in evidence.values() for item in items],

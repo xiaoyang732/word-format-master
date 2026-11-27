@@ -23,6 +23,7 @@ from .constants import (
     DEFAULT_LIST_HANGING_INDENT_TWIPS,
     DEFAULT_LIST_LEFT_INDENT_TWIPS,
     STYLE_BIBLIOGRAPHY,
+    STYLE_WFM_HEADER,
     STYLE_WFM_PAGE_NUMBER,
     STYLE_WFM_TOC_BREAK,
     STYLE_WFM_TOC_FIELD,
@@ -37,7 +38,12 @@ from .constants import (
     wfm_header_footer_style,
 )
 from document_structure import is_measurement_or_date_prefix
-from .namespaces import qn
+from .namespaces import (
+    NS_W,
+    WFM_MANAGED_HEADER_ATTR,
+    WFM_ORIGINAL_BORDERS_ATTR,
+    qn,
+)
 from .properties import (
     paragraph_style_name,
     read_paragraph,
@@ -192,7 +198,7 @@ def apply_tables(document: Document, body: dict[str, Any], tables: dict[str, Any
     east_asia = tables.get("font_east_asia") or body.get("font_east_asia")
     font_size_pt = tables.get("font_size_pt")
 
-    for tbl_idx, table in enumerate(document.tables):
+    for table in document.tables:
         tblPr = table._tbl.tblPr
         if alignment in ("center", "centre"):
             existing_jc = tblPr.find(qn("w:jc"))
@@ -205,7 +211,7 @@ def apply_tables(document: Document, body: dict[str, Any], tables: dict[str, Any
                 tblPr.remove(existing_jc)
             insert_child(tblPr, parse_xml(f'<w:jc {nsdecls("w")} w:val="{alignment}"/>'))
 
-        snapshot_key = "{urn:word-format-master:format}originalBorders"
+        snapshot_key = WFM_ORIGINAL_BORDERS_ATTR
         cells = [tc for tr in table._tbl.findall(qn("w:tr")) for tc in tr.findall(qn("w:tc"))]
         if three_line and snapshot_key not in tblPr.attrib:
             border_nodes = [tblPr] + cells
@@ -504,8 +510,8 @@ def clear_managed_header_footer_paragraphs(document: Document, style_names: set[
         seen.add(identity)
         for paragraph in container.paragraphs:
             if (paragraph_style_name(document, paragraph._p) in style_names) or (
-                "WFM Header" in style_names
-                and paragraph._p.get("{urn:word-format-master}managed-header") == "true"
+                STYLE_WFM_HEADER in style_names
+                and paragraph._p.get(WFM_MANAGED_HEADER_ATTR) == "true"
             ):
                 clear_paragraph_content(paragraph)
                 paragraph.style = get_or_create_paragraph_style(document, "Normal")
@@ -1321,7 +1327,7 @@ def _get_numbering_element(document: Document, create: bool = False):
         from docx.parts.numbering import NumberingPart
 
         numbering_elm = parse_xml(
-            b'<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>'
+            f'<w:numbering xmlns:w="{NS_W}"/>'.encode("ascii")
         )
         part = NumberingPart(
             PackURI("/word/numbering.xml"),

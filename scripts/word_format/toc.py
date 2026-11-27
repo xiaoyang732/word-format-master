@@ -7,6 +7,7 @@ from document_structure import MODULE_MARKERS, heading_level
 from .constants import (
     DEFAULT_TOC_INDENT_STEP_CHARS,
     STYLE_WFM_TOC_FIELD,
+    WFM_TOC_STYLE_PREFIX,
     is_toc_entry_style,
     parse_toc_style_level,
 )
@@ -71,7 +72,7 @@ def imported_fields(document):
 
     result = []
     for p in document.paragraphs:
-        if paragraph_style_name(document, p._p).startswith("WFM TOC"):
+        if paragraph_style_name(document, p._p).startswith(WFM_TOC_STYLE_PREFIX):
             continue
         if not any(re.match(r"^TOC(?:\s|$)", c, re.I) for c in field_codes(p._p)):
             continue

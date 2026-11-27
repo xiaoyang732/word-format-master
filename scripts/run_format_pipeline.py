@@ -18,11 +18,17 @@ SKILL_DIR = Path(__file__).resolve().parent.parent
 
 
 def error_detail(exc):
-    detail = getattr(exc, "stderr", None) or str(exc)
-    return detail.decode("utf-8", errors="replace") if isinstance(detail, bytes) else detail
+    stderr = getattr(exc, "stderr", None)
+    stdout = getattr(exc, "stdout", None)
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", errors="replace")
+    if isinstance(stdout, bytes):
+        stdout = stdout.decode("utf-8", errors="replace")
+    return (stderr or "").strip() or (stdout or "").strip() or str(exc)
 
 
-def run_pipeline(input_path, output_path, *, template=None, profile=None, resolutions=None,
+def run_pipeline(input_path, output_path, *, template=None, profile=None, sample=None,
+                 requirements=None, document_kind="thesis", resolutions=None,
                  match_structure=False, flexible_chapters=False, mapping=None, report_dir=None, overwrite=False,
                  render=False, resume=False, render_retries=0, render_timeout=300,
                  render_method="auto", visual_report=None, check_quality=False,
@@ -40,11 +46,18 @@ def run_pipeline(input_path, output_path, *, template=None, profile=None, resolu
         except (OSError, ValueError):
             saved_id = {}
         if isinstance(saved_id, dict):
-            if not template and not profile:
+            if not any((template, profile, sample, requirements)):
                 if saved_id.get("profile") not in {None, "None"}:
                     profile = saved_id["profile"]
                 elif saved_id.get("template") not in {None, "None"}:
                     template = saved_id["template"]
+                else:
+                    if saved_id.get("sample") not in {None, "None"}:
+                        sample = saved_id["sample"]
+                    if saved_id.get("requirements") not in {None, "None"}:
+                        requirements = saved_id["requirements"]
+                    if saved_id.get("document_kind") in {"thesis", "summary", "all"}:
+                        document_kind = saved_id["document_kind"]
             if mapping is None and saved_id.get("mapping") not in {None, "None"}:
                 mapping = saved_id["mapping"]
             if resolutions is None and saved_id.get("resolutions") not in {None, "None"}:
@@ -94,21 +107,30 @@ def run_pipeline(input_path, output_path, *, template=None, profile=None, resolu
             )
         )
     )
-    if bool(template) == bool(profile):
-        raise ValueError("Choose exactly one of template or profile")
-    if (resolutions or match_structure) and not profile:
-        raise ValueError("resolutions and match_structure require a profile")
+    has_raw_sources = bool(sample or requirements)
+    if sum((bool(template), bool(profile), has_raw_sources)) != 1:
+        raise ValueError(
+            "Choose one authority mode: --template, --profile, or --sample/--requirements"
+        )
+    if document_kind not in {"thesis", "summary", "all"}:
+        raise ValueError("document_kind must be thesis, summary, or all")
+    if resolutions and template:
+        raise ValueError("resolutions require --profile, --sample, or --requirements")
+    if match_structure and not (profile or sample):
+        raise ValueError("match_structure requires --profile or --sample")
     if not 0 <= render_retries <= 3 or render_timeout < 1:
         raise ValueError("渲染重试次数须为 0–3，超时须大于 0")
     if render_method not in RENDER_METHODS:
         raise ValueError("Unknown renderer")
     if visual_report and not render:
         raise ValueError("视觉验收报告需要 --render 及有效渲染证据")
-    protected = [source, output, profile, mapping, resolutions, visual_report]
+    sample_path = str(Path(sample).resolve()) if sample else None
+    req_path = str(Path(requirements).resolve()) if requirements else None
+    protected = [source, output, profile, sample_path, req_path, mapping, resolutions, visual_report]
     if profile:
         evidence = json.loads(Path(profile).read_text(encoding="utf-8-sig"))
         protected.append(evidence["source"]["path"])
-    else:
+    elif template:
         definition, authority = load_template(template)
         protected.extend([authority["path"], *[s["path"] for s in definition["sources"]]])
     if render:
@@ -118,6 +140,7 @@ def run_pipeline(input_path, output_path, *, template=None, profile=None, resolu
             raise ValueError("渲染目录不能包含输入文档、模板、映射、决策或视觉报告；请选择独立目录")
     # Validate every artifact, including state/lock/summary, before the first write.
     artifacts = [reports / name for name in ("plan.json", "apply.json", "verification.json",
+                 "sample-profile.json", "requirements-profile.json", "compiled-template.json",
                  "numbering.json", "structure.json", "pipeline-state.json", "summary.json", ".pipeline.lock",
                  "visual-verification.json", "quality.json")]
     if render:
@@ -133,6 +156,11 @@ def run_pipeline(input_path, output_path, *, template=None, profile=None, resolu
                 "output": str(output), "template": str(template), "profile": str(profile),
                 "mapping": str(mapping), "resolutions": str(resolutions), "match_structure": match_structure,
                 "overwrite": overwrite, "render": render, "render_method": render_method}
+    if sample_path:
+        identity["sample"] = sample_path
+    if req_path:
+        identity["requirements"] = req_path
+        identity["document_kind"] = document_kind
     if flexible_chapters:
         identity["flexible_chapters"] = True
     if quality_requested:
@@ -157,7 +185,7 @@ def run_pipeline(input_path, output_path, *, template=None, profile=None, resolu
                         "failed" if stages.get(stage, {}).get("status") == "failed" else "pending")
                   for key, stage in (("format", "verify"), ("structure", "structure"),
                                      ("numbering", "numbering"), ("render", "render"))}
-        if not (profile and match_structure):
+        if not ((profile or sample) and match_structure):
             checks["structure"] = "skipped"
         elif checks["structure"] == "passed" and checks["format"] != "passed":
             # The early structure stage checks the draft; final acceptance also
@@ -262,21 +290,73 @@ def run_pipeline(input_path, output_path, *, template=None, profile=None, resolu
                 visual_report = reviews[0]
                 # Validate saved evidence before exposing any completed visual state.
                 state.reusable("visual", [reports / "visual-verification.json", Path(visual_report)])
-            if profile and match_structure:
-                struct_cmd = [sys.executable, cli, "check-structure", str(source), "--profile", str(profile),
+            active_profile = profile
+            active_template = template
+            sample_prof = reports / "sample-profile.json"
+            req_prof = reports / "requirements-profile.json"
+            if sample_path:
+                stage(
+                    "profile_sample",
+                    [sys.executable, cli, "profile", "template", sample_path, "--output", str(sample_prof)],
+                    [sample_prof],
+                )
+            if req_path:
+                stage(
+                    "profile_requirements",
+                    [
+                        sys.executable,
+                        cli,
+                        "profile",
+                        "requirements",
+                        "--document-kind",
+                        document_kind,
+                        req_path,
+                        "--output",
+                        str(req_prof),
+                    ],
+                    [req_prof],
+                )
+            if sample_path and req_path:
+                compiled_tpl = reports / "compiled-template.json"
+                compile_cmd = [
+                    sys.executable,
+                    cli,
+                    "template",
+                    "compile",
+                    "--profile",
+                    str(sample_prof),
+                    "--profile",
+                    str(req_prof),
+                    "--output",
+                    str(compiled_tpl),
+                ]
+                if resolutions:
+                    compile_cmd.extend(["--resolutions", str(resolutions)])
+                stage("compile_template", compile_cmd, [compiled_tpl])
+                active_template = str(compiled_tpl)
+                active_profile = None
+            elif sample_path:
+                active_profile = str(sample_prof)
+            elif req_path:
+                active_profile = str(req_prof)
+            structure_profile = str(sample_prof) if (sample_path and match_structure) else active_profile
+            if structure_profile and match_structure:
+                struct_cmd = [sys.executable, cli, "check-structure", str(source), "--profile", str(structure_profile),
                               "--output", str(reports / "structure.json")]
                 if flexible_chapters:
                     struct_cmd.append("--flexible-chapters")
                 stage("structure", struct_cmd, [reports / "structure.json"])
-            authority_args = ["--profile", profile] if profile else ["--template", template]
+            authority_args = ["--profile", active_profile] if active_profile else ["--template", active_template]
             args = [sys.executable, cli, "plan", str(source), str(output), *authority_args, "--output", str(plan)]
-            for flag, value in (("--mapping", mapping), ("--resolutions", resolutions)):
-                if value:
-                    args.extend([flag, str(value)])
-            if match_structure:
-                args.append("--match-structure")
-            if flexible_chapters:
-                args.append("--flexible-chapters")
+            if mapping:
+                args.extend(["--mapping", str(mapping)])
+            if active_profile:
+                if resolutions:
+                    args.extend(["--resolutions", str(resolutions)])
+                if match_structure:
+                    args.append("--match-structure")
+                if flexible_chapters:
+                    args.append("--flexible-chapters")
             stage("plan", list(map(str, args)), [plan])
             stage("apply", [sys.executable, cli, "apply", "--plan", str(plan), "--report", str(applied),
                             *(["--overwrite"] if overwrite else [])], [applied, output])
@@ -331,6 +411,9 @@ def main():
     authority = parser.add_mutually_exclusive_group(required=False)
     authority.add_argument("--template")
     authority.add_argument("--profile")
+    parser.add_argument("--sample", help="Directly extract template profile from sample DOCX/DOTX/DOC/WPS")
+    parser.add_argument("--requirements", help="Directly extract requirements profile from TXT/MD/DOCX/PDF")
+    parser.add_argument("--document-kind", choices=["thesis", "summary", "all"], default="thesis")
     for name in ("resolutions", "mapping", "report-dir", "visual-report"):
         parser.add_argument("--" + name)
     for name in ("match-structure", "flexible-chapters", "overwrite", "render", "resume", "check-quality", "require-all-references-cited"):

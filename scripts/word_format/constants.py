@@ -17,6 +17,16 @@ CHAR_UNITS_SCALE = 100.0
 HALF_POINTS_PER_PT = 2.0
 WORD_POINTS_PER_LINE = 12.0
 
+# Paper geometry and numeral tables
+PAPER_SIZES_MM: dict[str, tuple[float, float]] = {
+    "A4": (210.0, 297.0),
+    "Letter": (215.9, 279.4),
+}
+CN_DIGITS_1_TO_9 = "一二三四五六七八九"
+CN_DIGIT_TO_INT: dict[str, int] = {
+    ch: idx for idx, ch in enumerate(CN_DIGITS_1_TO_9, start=1)
+}
+
 # Comparison tolerances
 NUMERIC_TOLERANCE = 0.025
 FONT_SIZE_TOLERANCE_PT = 0.05
@@ -32,6 +42,9 @@ THREE_LINE_OUTER_BORDER_EIGHTH_PT = 12
 THREE_LINE_HEADER_BORDER_EIGHTH_PT = 6
 
 # Word Format Master managed style catalog
+WFM_STYLE_PREFIX = "WFM "
+WFM_TOC_STYLE_PREFIX = "WFM TOC"
+WFM_TOC_STYLE_ID_PREFIX = "WFMTOC"
 STYLE_WFM_TOC_HEADING = "WFM TOC Heading"
 STYLE_WFM_TOC_FIELD = "WFM TOC Field"
 STYLE_WFM_TOC_BREAK = "WFM TOC Break"
@@ -39,6 +52,8 @@ TOC_MANAGED_STYLES = frozenset(
     {STYLE_WFM_TOC_HEADING, STYLE_WFM_TOC_FIELD, STYLE_WFM_TOC_BREAK}
 )
 
+STYLE_WFM_HEADER = "WFM Header"
+STYLE_WFM_FOOTER = "WFM Footer"
 STYLE_WFM_PAGE_NUMBER = "WFM Page Number"
 STYLE_ID_WFM_PAGE_NUMBER = "WFMPageNumber"
 STYLE_WFM_ABSTRACT_TITLE = "WFM Abstract Title"
@@ -95,6 +110,22 @@ def mm_to_pt(mm: float) -> float:
     return float(mm) * POINTS_PER_INCH / MM_PER_INCH
 
 
+def pt_to_mm(pt: float) -> float:
+    return float(pt) * MM_PER_INCH / POINTS_PER_INCH
+
+
+def parse_heading_level_token(raw: str | int | None, *, max_level: int = 9) -> int | None:
+    """Convert an Arabic or Chinese numeral (1..9 / 一..九) into a heading level."""
+    if raw is None:
+        return None
+    token = str(raw).strip()
+    if token.isdigit():
+        value = int(token)
+        return value if 1 <= value <= max_level else None
+    value = CN_DIGIT_TO_INT.get(token)
+    return value if value is not None and value <= max_level else None
+
+
 def pt_to_twips(pt: float) -> int:
     return int(round(float(pt) * TWIPS_PER_PT))
 
@@ -135,6 +166,10 @@ def parse_toc_style_level(style_name: str | None) -> int | None:
 
 def is_toc_entry_style(style_name: str | None) -> bool:
     return parse_toc_style_level(style_name) is not None
+
+
+def is_wfm_managed_style(name: str | None) -> bool:
+    return bool(name and name.startswith(WFM_STYLE_PREFIX))
 
 
 def wfm_module_heading_style(module: str | None) -> str:

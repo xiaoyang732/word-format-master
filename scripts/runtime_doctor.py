@@ -9,6 +9,7 @@ import sys
 import subprocess
 import tempfile
 
+from config import DEFAULT_RUNTIME_ROOT
 from json_output import ensure_protected_paths, write_json
 from runtime_detection import detect_renderers
 
@@ -47,10 +48,10 @@ def diagnose(output_dir=None, probe_render=False):
         writable = False
         checks["workspace"] = {"status": "failed", "detail": str(exc)}
         actions.append("选择已存在且可写的任务目录或修复临时目录权限")
-    runtime = detect_renderers(ROOT / ".runtime")
+    runtime = detect_renderers(DEFAULT_RUNTIME_ROOT)
     probe = {"status": "not_performed"}
     if not runtime["visual_ready"]:
-        actions.append("逐页检查需要 Microsoft Word 或 LibreOffice，以及 PDF 页面转图片后端")
+        actions.append("逐页检查需要 Microsoft Word、WPS Office 或 LibreOffice，以及 PDF 页面转图片后端")
     if probe_render:
         try:
             from docx import Document

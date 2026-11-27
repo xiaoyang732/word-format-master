@@ -47,7 +47,7 @@
 - Format Profile：`schema_version: 1.0`，见 [format-profile.md](format-profile.md)。
 - Format Spec：`schema_version: 1.0`，见 [format-spec.md](format-spec.md)。
 - Request / Plan / Report：`schema_version: 2.0`，见 [direct-format-api.md](direct-format-api.md)。
-- Render Manifest：`schema_version: 1.0`。
+- Render Manifest：`schema_version: 1.0`（LibreOffice / WPS 渲染）或 `1.1`（含 Microsoft Word 语义验收 `office-evidence.json`）。
 
 Profile 记录原始证据和问题，`resolutions` 保留决策理由。`mapping.sections` 对应源节和目标节；`mapping.rules` 使用当前 inspect 选择器。样例未覆盖的目标段落须明确保留。Profile 不复制样例内容，不重建未支持的包级结构。
 

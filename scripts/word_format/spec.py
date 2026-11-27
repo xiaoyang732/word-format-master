@@ -16,14 +16,17 @@ from document_structure import (
 from .citation_display import DISPLAY_VALUES
 from .constants import (
     DEFAULT_CAPTION_LABELS,
+    PAPER_SIZES_MM,
     STYLE_BIBLIOGRAPHY,
     STYLE_FIGURE_CAPTION,
     STYLE_TABLE_CAPTION,
     STYLE_WFM_ABSTRACT_TITLE,
     STYLE_WFM_KEYWORDS,
     STYLE_WFM_MODULE_HEADING,
+    WFM_STYLE_PREFIX,
     build_caption_pattern,
     mm_to_pt,
+    pt_to_mm,
     wfm_module_heading_style,
 )
 from .contracts import FormatError, boolean, number, require_keys, text_value
@@ -139,7 +142,7 @@ def token_operations(tokens):
                     f"Cannot compare character and mm units for {name} without an explicit font size"
                 )
             pt = tokens["font_size_pt"]
-            if abs(chars * pt - mm_to_pt(mm)) * 25.4 / 72 > 0.1:
+            if pt_to_mm(abs(chars * pt - mm_to_pt(mm))) > 0.1:
                 raise FormatError(f"Conflicting units for {name}; supply only chars or mm")
         value = chars if chars is not None else mm
         effective = name
@@ -769,7 +772,7 @@ def spec_request(index, spec, clear_direct=False, *, isolated=False):
             merged.update(tokens)
         if (
             style_name
-            and style_name.startswith("WFM ")
+            and style_name.startswith(WFM_STYLE_PREFIX)
             and style_name.endswith(" Heading")
             and extra_outline == 0
         ):
@@ -845,7 +848,7 @@ def spec_request(index, spec, clear_direct=False, *, isolated=False):
             for action, params in token_operations(tokens):
                 add(action, ["style:" + name], params)
     page = spec.get("page", {})
-    dims = {"A4": (210, 297), "Letter": (215.9, 279.4)}.get(page.get("size"))
+    dims = PAPER_SIZES_MM.get(page.get("size"))
     values = {k: v for k, v in page.items() if k in PAGE and v is not None}
     if dims:
         values.update(width_mm=dims[0], height_mm=dims[1])
