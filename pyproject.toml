@@ -1,6 +1,6 @@
 [project]
 name = "word-format-master"
-version = "1.4.0"
+version = "1.4.1"
 description = "Deterministic Word (.docx) thesis and report generation, formatting, and verification engine"
 requires-python = ">=3.10"
 dependencies = [

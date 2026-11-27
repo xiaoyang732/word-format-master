@@ -1,6 +1,6 @@
 # 论文排版大师 (Word Format Master)
 
-[![Version](https://img.shields.io/badge/Version-1.4.0-blue.svg)](SKILL.md)
+[![Version](https://img.shields.io/badge/Version-1.4.1-blue.svg)](SKILL.md)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](requirements.txt)
 [![Office](https://img.shields.io/badge/Office-Word%20%7C%20WPS%20%7C%20LibreOffice-D83B01.svg)](references/office-compatibility.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE.txt)

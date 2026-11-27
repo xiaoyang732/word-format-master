@@ -2,7 +2,7 @@
 name: word-format-master
 description: Word（.docx）论文与报告生成及格式修改工具。支持按学校模板、书面格式要求或内置模板从零生成排好版的毕业论文与课程报告，也支持对照规范或样例修改、检查已有文档格式，完整保留原文并另存新文件。
 slug: docx-format-master
-version: 1.4.0
+version: 1.4.1
 license: MIT
 displayName: 论文排版大师 (Word/DOCX)
 summary: 按学校模板、格式要求或内置模板从零生成 Word 论文与报告，或按需求修改、检查已有文档格式。
